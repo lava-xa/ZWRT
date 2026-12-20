@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/* Diagnostic initramfs only. Keep both the UBI driver and preinit away
+ * from the OEM data in the prospective rootfs partition.
+ */
+#include "zx279133-zte-g7715v5-slot1.dts"
+
+/ {
+	model = "ZTE ZXHN G7715V5 (slot 1, read-only diagnostics)";
+	compatible = "zte,g7715v5-slot1-ram", "zte,zx279133";
+};
+
+&spifc {
+	flash@0 {
+		partitions {
+			partition@1700000 {
+				label = "slot1-kernel-ro";
+				read-only;
+			};
+
+			partition@2700000 {
+				/delete-property/ compatible;
+				label = "slot1-ubi-ro";
+				read-only;
+			};
+		};
+	};
+};

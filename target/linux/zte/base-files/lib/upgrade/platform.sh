@@ -1072,8 +1072,12 @@ zte_mtd_is_writeable() {
 }
 
 platform_check_image() {
-	local k1 k ubi rfs rdata
-	case "$(zte_board_name)" in
+	local k1 k ubi rfs rdata board
+	board="$(zte_board_name)"
+	case "$board" in
+		zte,*-slot1|zte,*-slot1-ram)
+			zte_slot1_check_image "$board" "$1"
+			;;
 		zte,zx279133-sr1010)
 			zte-fwslot check "$1"
 			;;
@@ -1131,8 +1135,15 @@ platform_check_image() {
 }
 
 platform_do_upgrade() {
-	local k1 k ubi rfs rdata
-	case "$(zte_board_name)" in
+	local k1 k ubi rfs rdata board
+	board="$(zte_board_name)"
+	case "$board" in
+		zte,*-slot1|zte,*-slot1-ram)
+			zte_slot1_check_image "$board" "$1" || return 1
+			CI_KERNPART="kernel"
+			CI_UBIPART="ubi"
+			nand_do_upgrade "$1"
+			;;
 		zte,zx279133-sr1010)
 			zte-fwslot flash "$1" || {
 				v "firmware flash failed; the running slot is unchanged"
@@ -1180,6 +1191,9 @@ platform_do_upgrade() {
 						return 1
 					}
 				else
+					# Recheck CONTROL in stage 2 so a forced upgrade cannot
+					# put a smaller slot1 layout on a full-flash system.
+					nand_do_platform_check "$board" "$1" || return 1
 					CI_KERNPART="kernel"
 					CI_UBIPART="ubi"
 					nand_do_upgrade "$1"

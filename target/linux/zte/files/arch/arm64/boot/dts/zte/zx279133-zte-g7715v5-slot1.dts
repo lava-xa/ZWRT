@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/*
+ * Keep the board wiring and the first 23 MiB identical to the standard
+ * G7715V5. Only the OEM kernel1 window [23, 71) MiB belongs to ZWRT.
+ * No overlapping whole-flash, kernel1 or rootfs aliases.
+ */
+#include "zx279133-zte-g7715v5.dts"
+
+/ {
+	model = "ZTE ZXHN G7715V5 (OEM slot 1 only)";
+	compatible = "zte,g7715v5-slot1", "zte,zx279133";
+};
+
+&spifc {
+	flash@0 {
+		partitions {
+			/* Inherit the 16 MiB kernel at 0x01700000. */
+			partition@2700000 {
+				reg = <0x02700000 0x02000000>;
+			};
+
+			partition@4700000 {
+				label = "kernel2";
+				reg = <0x04700000 0x03000000>;
+				read-only;
+			};
+
+			partition@7700000 {
+				label = "osgi1";
+				reg = <0x07700000 0x02c00000>;
+				read-only;
+			};
+
+			partition@a300000 {
+				label = "osgi2";
+				reg = <0x0a300000 0x02c00000>;
+				read-only;
+			};
+
+			partition@cf00000 {
+				label = "plugin_data";
+				reg = <0x0cf00000 0x03100000>;
+				read-only;
+			};
+		};
+	};
+};

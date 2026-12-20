@@ -1,0 +1,146 @@
+name: Build ZWRT G7715V5 Slot1
+
+on:
+  push:
+    branches:
+      - g7715v5-slot1
+  workflow_dispatch:
+    inputs:
+      strip_ath12k_fw:
+        description: 'Exclude ath12k-firmware-qcn9274 to free extra overlay space in 32 MiB UBI'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune -af || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gettext git \
+            libncurses-dev libssl-dev zlib1g-dev libelf-dev \
+            python3 python3-setuptools rsync swig unzip zip \
+            bzip2 xz-utils zstd cpio file wget curl bc time \
+            mtd-utils u-boot-tools device-tree-compiler
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure zte_g7715v5-slot1
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7715v5-slot1=y
+          EOF
+          if [ "${{ inputs.strip_ath12k_fw }}" = "true" ]; then
+            echo "# CONFIG_PACKAGE_ath12k-firmware-qcn9274 is not set" >> .config
+          fi
+          make defconfig
+          grep -E "^CONFIG_TARGET_zte_zx279133_DEVICE_|^CONFIG_TARGET_ROOTFS_INITRAMFS|^CONFIG_PACKAGE_(kmod-zte-|zte-|kmod-ath12k|ath12k-|luci-app-zte)" .config || true
+
+      - name: Download sources
+        run: |
+          make download -j$(nproc) || make download -j1 V=s
+          find dl -size -1024c -exec ls -l {} \;
+
+      - name: Compile firmware
+        run: |
+          make -j$(nproc) || make -j1 V=s
+
+      - name: Package flash-ready Slot1 artifacts
+        run: |
+          set -euo pipefail
+          OUT="$PWD/release-artifacts"
+          mkdir -p "$OUT"
+          BIN_DIR="bin/targets/zte/zx279133"
+          ls -lh "$BIN_DIR"
+
+          INITRAMFS="$(ls "$BIN_DIR"/*zte_g7715v5-slot1*-initramfs.itb | head -n1)"
+          SYSUPG="$(ls "$BIN_DIR"/*zte_g7715v5-slot1*-squashfs-sysupgrade.bin | head -n1)"
+          cp "$INITRAMFS" "$OUT/"
+          cp "$SYSUPG" "$OUT/"
+
+          # Extract kernel FIT and SquashFS root from sysupgrade tar
+          TMP_EXT="$(mktemp -d)"
+          tar -xf "$SYSUPG" -C "$TMP_EXT"
+          cp "$TMP_EXT"/sysupgrade-zte_g7715v5-slot1/kernel "$OUT/slot1-kernel.fit"
+          cp "$TMP_EXT"/sysupgrade-zte_g7715v5-slot1/root "$OUT/slot1-root.squashfs"
+          cp "$TMP_EXT"/sysupgrade-zte_g7715v5-slot1/CONTROL "$OUT/slot1-CONTROL.txt"
+
+          # Build UBI image (vol_id=0 dynamic rootfs only; preinit creates rootfs_data)
+          cat > "$TMP_EXT/ubinize.cfg" <<'EOF'
+          [rootfs]
+          mode=ubi
+          image=ROOTFS_IMG
+          vol_id=0
+          vol_type=dynamic
+          vol_name=rootfs
+          vol_alignment=1
+          EOF
+          sed -i "s|ROOTFS_IMG|$OUT/slot1-root.squashfs|" "$TMP_EXT/ubinize.cfg"
+          ubinize -o "$OUT/slot1-rootfs.ubi" -p 128KiB -m 2048 -s 2048 -O 2048 "$TMP_EXT/ubinize.cfg"
+
+          # Create 2048-byte page-aligned copies padded with 0xFF for raw NAND write
+          python3 - "$INITRAMFS" "$OUT/slot1-initramfs.itb.padded" \
+                    "$OUT/slot1-kernel.fit" "$OUT/slot1-kernel.fit.padded" <<'PYEOF'
+          import sys
+          def pad2k(src, dst):
+              data = open(src, "rb").read()
+              rem = len(data) % 2048
+              if rem:
+                  data += b"\xff" * (2048 - rem)
+              open(dst, "wb").write(data)
+              print(f"{dst}: {len(data)} bytes (0x{len(data):x})")
+          pad2k(sys.argv[1], sys.argv[2])
+          pad2k(sys.argv[3], sys.argv[4])
+          PYEOF
+
+          # Record exact sizes, LEB budget, and SHA256 checksums
+          {
+            echo "=== File sizes ==="
+            ls -lh "$OUT"
+            echo ""
+            echo "=== Exact byte sizes ==="
+            stat -c "%12s  %n" "$OUT"/*
+            echo ""
+            ROOT_BYTES="$(stat -c %s "$OUT/slot1-root.squashfs")"
+            ROOT_LEBS="$(( (ROOT_BYTES + 126975) / 126976 ))"
+            echo "SquashFS root: $ROOT_BYTES bytes = $ROOT_LEBS LEBs (limit 160 LEBs, 32 MiB UBI usable ~212 LEBs, remaining ~$((212 - ROOT_LEBS)) LEBs for rootfs_data)"
+            echo ""
+            echo "=== FIT inspection (initramfs) ==="
+            dumpimage -l "$INITRAMFS"
+            echo ""
+            echo "=== FIT inspection (kernel) ==="
+            dumpimage -l "$OUT/slot1-kernel.fit"
+          } | tee "$OUT/build-report.txt"
+
+          (cd "$OUT" && sha256sum * > sha256sums.txt)
+          cat "$OUT/sha256sums.txt"
+
+      - name: Upload Slot1 firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-g7715v5-slot1-artifacts
+          path: release-artifacts/
+          retention-days: 30

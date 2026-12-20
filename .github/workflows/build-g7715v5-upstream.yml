@@ -1,0 +1,157 @@
+name: Build ZWRT G7715V5 Upstream (Full 217M UBI)
+
+on:
+  push:
+    branches:
+      - g7715v5-upstream
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-slim-initramfs:
+    name: Slim Transition initramfs (<16 MiB)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune -af || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gettext git \
+            libncurses-dev libssl-dev zlib1g-dev libelf-dev \
+            python3 python3-setuptools rsync swig unzip zip \
+            bzip2 xz-utils zstd cpio file wget curl bc time \
+            mtd-utils u-boot-tools device-tree-compiler
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure slim upstream zte_g7715v5 initramfs
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7715v5=y
+          # CONFIG_PACKAGE_ath12k-firmware-qcn9274 is not set
+          # CONFIG_PACKAGE_kmod-ath12k is not set
+          # CONFIG_PACKAGE_wpad-openssl is not set
+          EOF
+          make defconfig
+          grep -E "^CONFIG_TARGET_zte_zx279133_DEVICE_|^CONFIG_TARGET_ROOTFS_INITRAMFS|^CONFIG_PACKAGE_(kmod-zte-|zte-|dropbear|ubi-utils|nand-utils|mtd|ath12k)" .config || true
+
+      - name: Download sources
+        run: |
+          make download -j$(nproc) || make download -j1 V=s
+
+      - name: Compile slim initramfs
+        run: |
+          make -j$(nproc) || make -j1 V=s
+
+      - name: Verify slim initramfs (<16 MiB) and 8-partition DTB
+        run: |
+          set -euo pipefail
+          OUT="$PWD/slim-artifacts"
+          mkdir -p "$OUT"
+          INITRAMFS="$(ls bin/targets/zte/zx279133/*zte_g7715v5-initramfs.itb | head -n1)"
+          SZ="$(stat -c %s "$INITRAMFS")"
+          echo "Slim initramfs size: $SZ bytes (limit 16777216)"
+          test "$SZ" -le 16777216
+          cp "$INITRAMFS" "$OUT/upstream-g7715v5-slim-initramfs.itb"
+
+          dumpimage -l "$OUT/upstream-g7715v5-slim-initramfs.itb" | tee "$OUT/slim-report.txt"
+          dumpimage -T flat_dt -p 2 -o /tmp/slim.dtb "$OUT/upstream-g7715v5-slim-initramfs.itb"
+          dtc -I dtb -O dts /tmp/slim.dtb 2>/dev/null | grep -E "model =|compatible =|label =|reg = <0x0?[0-9a-f]+ 0x0?[0-9a-f]+>|read-only;" | tee -a "$OUT/slim-report.txt"
+          dtc -I dtb -O dts /tmp/slim.dtb 2>/dev/null | grep -q '0xd900000'
+          (cd "$OUT" && sha256sum * > sha256sums.txt)
+          cat "$OUT/sha256sums.txt"
+
+      - name: Upload slim initramfs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-g7715v5-upstream-slim-initramfs
+          path: slim-artifacts/
+          retention-days: 30
+
+  build-official-sysupgrade:
+    name: Full Official Upstream zte_g7715v5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune -af || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gettext git \
+            libncurses-dev libssl-dev zlib1g-dev libelf-dev \
+            python3 python3-setuptools rsync swig unzip zip \
+            bzip2 xz-utils zstd cpio file wget curl bc time \
+            mtd-utils u-boot-tools device-tree-compiler
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure stock upstream zte_g7715v5
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7715v5=y
+          EOF
+          make defconfig
+          grep -E "^CONFIG_TARGET_zte_zx279133_DEVICE_|^CONFIG_PACKAGE_(kmod-zte-|zte-|kmod-ath12k|ath12k-|luci-app-zte)" .config || true
+
+      - name: Download sources
+        run: |
+          make download -j$(nproc) || make download -j1 V=s
+
+      - name: Compile full official firmware
+        run: |
+          make -j$(nproc) || make -j1 V=s
+
+      - name: Verify and package official sysupgrade
+        run: |
+          set -euo pipefail
+          OUT="$PWD/official-artifacts"
+          mkdir -p "$OUT"
+          BIN_DIR="bin/targets/zte/zx279133"
+          ls -lh "$BIN_DIR"
+          cp "$BIN_DIR"/*zte_g7715v5-squashfs-sysupgrade.bin "$OUT/"
+          cp "$BIN_DIR"/*zte_g7715v5-initramfs.itb "$OUT/"
+          SYSUPG="$(ls "$OUT"/*zte_g7715v5-squashfs-sysupgrade.bin | head -n1)"
+          TMP_EXT="$(mktemp -d)"
+          tar -xf "$SYSUPG" -C "$TMP_EXT"
+          dumpimage -l "$TMP_EXT"/sysupgrade-zte_g7715v5/kernel | tee "$OUT/official-report.txt"
+          cat "$TMP_EXT"/sysupgrade-zte_g7715v5/CONTROL | tee -a "$OUT/official-report.txt"
+          (cd "$OUT" && sha256sum * > sha256sums.txt)
+          cat "$OUT/sha256sums.txt"
+
+      - name: Upload official sysupgrade artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-g7715v5-upstream-official
+          path: official-artifacts/
+          retention-days: 30

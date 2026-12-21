@@ -48,6 +48,10 @@ jobs:
           # CONFIG_PACKAGE_ath12k-firmware-qcn9274 is not set
           # CONFIG_PACKAGE_kmod-ath12k is not set
           # CONFIG_PACKAGE_wpad-openssl is not set
+          # CONFIG_PACKAGE_zte-fttrd is not set
+          # CONFIG_PACKAGE_zte-meshd is not set
+          # CONFIG_PACKAGE_luci-app-zte-fttr is not set
+          # CONFIG_PACKAGE_luci-app-zte-mesh is not set
           EOF
           make defconfig
           grep -E "^CONFIG_TARGET_zte_zx279133_DEVICE_|^CONFIG_TARGET_ROOTFS_INITRAMFS|^CONFIG_PACKAGE_(kmod-zte-|zte-|dropbear|ubi-utils|nand-utils|mtd|ath12k)" .config || true
